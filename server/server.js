@@ -1,4 +1,4 @@
-// ✅ Load env variables (Render automatically inject karega)
+// ✅ Load environment variables (Render inject automatically)
 require("dotenv").config();
 
 const express = require("express");
@@ -8,21 +8,34 @@ const cors = require("cors");
 
 const app = express();
 
-// ✅ Middlewares
-app.use(cors());
+/*
+========================================
+✅ CORS CONFIG
+========================================
+- Explicitly allow your client domain
+- Handle preflight requests
+*/
+app.use(
+  cors({
+    origin: "https://appdata-fb5z.onrender.com", // tumhara client URL
+    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
+app.options("*", cors()); // Preflight support
+
+// ✅ Parse JSON body
 app.use(express.json());
 
 /*
-🔥 IMPORTANT:
-❌ serviceAccountKey.json use NAHI karna
-❌ require('./serviceAccountKey.json') NAHI karna
-❌ SERVICE_ACCOUNT_PATH NAHI use karna
-
-✅ Firebase JSON Render ENV se aayega
+========================================
+✅ FIREBASE INITIALIZATION
+========================================
+- Service account JSON will come from Render ENV: FIREBASE_SERVICE_ACCOUNT
+- Do NOT use local serviceAccountKey.json
 */
 const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
 
-// ✅ Firebase initialize
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount),
 });
@@ -41,58 +54,31 @@ app.get("/", (req, res) => {
 /*
 ========================================
 🚀 BROADCAST NOTIFICATION ROUTE
-========================================
-✔ sirf pushEnabled users
-✔ invalid token auto remove
-✔ history save
+- Send only push-enabled users
+- Remove invalid tokens automatically
+- Save history
 */
 app.post("/send-broadcast", async (req, res) => {
   try {
     const { title, body, link } = req.body;
-
-    // ✅ Validation
-    if (!title || !body) {
-      return res.status(400).json({
-        error: "Title and body required",
-      });
-    }
+    if (!title || !body) return res.status(400).json({ error: "Title and body required" });
 
     console.log("🚀 Broadcast started");
 
-    // ✅ Get users from Firestore
-    const snapshot = await db
-      .collection("users")
-      .where("pushEnabled", "==", true)
-      .get();
-
+    const snapshot = await db.collection("users").where("pushEnabled", "==", true).get();
     const users = [];
 
     snapshot.forEach((doc) => {
       const data = doc.data();
-
-      if (data.expoPushToken) {
-        users.push({
-          id: doc.id,
-          token: data.expoPushToken,
-        });
-      }
+      if (data.expoPushToken) users.push({ id: doc.id, token: data.expoPushToken });
     });
 
-    // ✅ No users case
-    if (users.length === 0) {
-      return res.json({
-        success: true,
-        totalTokens: 0,
-        message: "No push-enabled users found",
-      });
-    }
+    if (users.length === 0) return res.json({ success: true, totalTokens: 0, message: "No push-enabled users found" });
 
     let totalSent = 0;
 
-    // ✅ Send in chunks (Expo limit safe)
     for (let i = 0; i < users.length; i += 100) {
       const chunk = users.slice(i, i + 100);
-
       const messages = chunk.map((u) => ({
         to: u.token,
         sound: "default",
@@ -101,28 +87,17 @@ app.post("/send-broadcast", async (req, res) => {
         data: { link: link || null },
       }));
 
-      const response = await axios.post(
-        "https://exp.host/--/api/v2/push/send",
-        messages,
-        {
-          headers: {
-            "Content-Type": "application/json",
-          },
-        }
-      );
+      const response = await axios.post("https://exp.host/--/api/v2/push/send", messages, {
+        headers: { "Content-Type": "application/json" },
+      });
 
       const results = response?.data?.data || [];
 
-      // ✅ Remove invalid tokens
       for (let j = 0; j < results.length; j++) {
-        if (
-          results[j]?.status === "error" &&
-          results[j]?.details?.error === "DeviceNotRegistered"
-        ) {
+        if (results[j]?.status === "error" && results[j]?.details?.error === "DeviceNotRegistered") {
           await db.collection("users").doc(chunk[j].id).update({
             expoPushToken: admin.firestore.FieldValue.delete(),
           });
-
           console.log(`🗑 Removed invalid token: ${chunk[j].id}`);
         }
       }
@@ -130,7 +105,6 @@ app.post("/send-broadcast", async (req, res) => {
       totalSent += messages.length;
     }
 
-    // ✅ Save history
     await db.collection("notification_history").add({
       title,
       body,
@@ -140,17 +114,10 @@ app.post("/send-broadcast", async (req, res) => {
     });
 
     console.log("✅ Broadcast completed");
-
-    res.json({
-      success: true,
-      totalTokens: totalSent,
-    });
+    res.json({ success: true, totalTokens: totalSent });
   } catch (error) {
     console.error("❌ Broadcast error:", error);
-
-    res.status(500).json({
-      error: error.message || "Internal server error",
-    });
+    res.status(500).json({ error: error.message || "Internal server error" });
   }
 });
 
@@ -166,7 +133,6 @@ app.post("/init-demo-admin", async (req, res) => {
     const demoName = "Demo Admin";
 
     let userRecord;
-
     try {
       userRecord = await admin.auth().getUserByEmail(demoEmail);
     } catch {
@@ -174,11 +140,7 @@ app.post("/init-demo-admin", async (req, res) => {
     }
 
     if (!userRecord) {
-      userRecord = await admin.auth().createUser({
-        email: demoEmail,
-        password: demoPassword,
-        displayName: demoName,
-      });
+      userRecord = await admin.auth().createUser({ email: demoEmail, password: demoPassword, displayName: demoName });
     }
 
     await db.collection("admins").doc(userRecord.uid).set(
@@ -193,17 +155,10 @@ app.post("/init-demo-admin", async (req, res) => {
       { merge: true }
     );
 
-    res.json({
-      success: true,
-      email: demoEmail,
-      password: demoPassword,
-    });
+    res.json({ success: true, email: demoEmail, password: demoPassword });
   } catch (error) {
     console.error("❌ Init demo admin error:", error);
-
-    res.status(500).json({
-      error: error.message,
-    });
+    res.status(500).json({ error: error.message });
   }
 });
 
@@ -215,19 +170,10 @@ app.post("/init-demo-admin", async (req, res) => {
 app.post("/create-admin", async (req, res) => {
   try {
     const { fullName, email, password } = req.body;
+    if (!fullName || !email || !password || password.length < 6)
+      return res.status(400).json({ error: "fullName, email, password required (min 6)" });
 
-    if (!fullName || !email || !password || password.length < 6) {
-      return res.status(400).json({
-        error: "fullName, email, password required (min 6)",
-      });
-    }
-
-    const userRecord = await admin.auth().createUser({
-      email,
-      password,
-      displayName: fullName,
-    });
-
+    const userRecord = await admin.auth().createUser({ email, password, displayName: fullName });
     await db.collection("admins").doc(userRecord.uid).set({
       uid: userRecord.uid,
       fullName,
@@ -236,16 +182,10 @@ app.post("/create-admin", async (req, res) => {
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
-    res.json({
-      uid: userRecord.uid,
-      email: userRecord.email,
-    });
+    res.json({ uid: userRecord.uid, email: userRecord.email });
   } catch (error) {
     console.error("❌ Create admin error:", error);
-
-    res.status(500).json({
-      error: error.message,
-    });
+    res.status(500).json({ error: error.message });
   }
 });
 
@@ -254,8 +194,7 @@ app.post("/create-admin", async (req, res) => {
 🚀 START SERVER
 ========================================
 */
-const PORT = process.env.PORT || 10000;
-
+const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => {
   console.log(`✅ Server running on port ${PORT}`);
 });
