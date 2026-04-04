@@ -1,14 +1,20 @@
+require("dotenv").config();
+
 const express = require("express");
 const admin = require("firebase-admin");
 const axios = require("axios");
 const cors = require("cors");
+const path = require("path");
 
 const app = express();
+
 app.use(cors());
 app.use(express.json());
 
-// Firebase Admin Init from Render env var
-const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+const serviceAccountPath =
+  process.env.SERVICE_ACCOUNT_PATH || "./serviceAccountKey.json";
+
+const serviceAccount = require(path.resolve(__dirname, serviceAccountPath));
 
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount),
@@ -16,18 +22,10 @@ admin.initializeApp({
 
 const db = admin.firestore();
 
-// Health route
 app.get("/", (req, res) => {
   res.send("Server is running");
 });
 
-/*
-Broadcast Route
-Only pushEnabled users
-Invalid token auto remove
-History save
-Chunk support
-*/
 app.post("/send-broadcast", async (req, res) => {
   try {
     const { title, body, link } = req.body;
@@ -58,7 +56,11 @@ app.post("/send-broadcast", async (req, res) => {
     });
 
     if (users.length === 0) {
-      return res.json({ success: true, totalTokens: 0 });
+      return res.json({
+        success: true,
+        totalTokens: 0,
+        message: "No push-enabled users found",
+      });
     }
 
     let totalSent = 0;
@@ -72,25 +74,31 @@ app.post("/send-broadcast", async (req, res) => {
         sound: "default",
         title,
         body,
-        data: { link },
+        data: { link: link || null },
       }));
 
       const response = await axios.post(
         "https://exp.host/--/api/v2/push/send",
         messages,
-        { headers: { "Content-Type": "application/json" } }
+        {
+          headers: {
+            "Content-Type": "application/json",
+          },
+        }
       );
 
-      const results = response.data.data;
+      const results = response?.data?.data || [];
 
       for (let j = 0; j < results.length; j++) {
         if (
-          results[j].status === "error" &&
-          results[j].details?.error === "DeviceNotRegistered"
+          results[j]?.status === "error" &&
+          results[j]?.details?.error === "DeviceNotRegistered"
         ) {
           await db.collection("users").doc(chunk[j].id).update({
             expoPushToken: admin.firestore.FieldValue.delete(),
           });
+
+          console.log(`🗑 Removed invalid token for user: ${chunk[j].id}`);
         }
       }
 
@@ -100,7 +108,7 @@ app.post("/send-broadcast", async (req, res) => {
     await db.collection("notification_history").add({
       title,
       body,
-      link,
+      link: link || null,
       totalSent,
       sentAt: admin.firestore.FieldValue.serverTimestamp(),
     });
@@ -113,11 +121,12 @@ app.post("/send-broadcast", async (req, res) => {
     });
   } catch (error) {
     console.error("❌ Broadcast error:", error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({
+      error: error.message || "Internal server error",
+    });
   }
 });
 
-// Demo admin initializer
 app.post("/init-demo-admin", async (req, res) => {
   try {
     const demoEmail = "demo.admin@ansari.com";
@@ -125,6 +134,7 @@ app.post("/init-demo-admin", async (req, res) => {
     const demoName = "Demo Admin";
 
     let userRecord;
+
     try {
       userRecord = await admin.auth().getUserByEmail(demoEmail);
     } catch (err) {
@@ -151,14 +161,19 @@ app.post("/init-demo-admin", async (req, res) => {
       { merge: true }
     );
 
-    res.json({ success: true, email: demoEmail, password: demoPassword });
+    res.json({
+      success: true,
+      email: demoEmail,
+      password: demoPassword,
+    });
   } catch (error) {
     console.error("❌ Init demo admin error:", error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({
+      error: error.message || "Internal server error",
+    });
   }
 });
 
-// Admin creation endpoint
 app.post("/create-admin", async (req, res) => {
   try {
     const { fullName, email, password } = req.body;
@@ -185,6 +200,7 @@ app.post("/create-admin", async (req, res) => {
     });
 
     const demoEmail = "demo.admin@ansari.com";
+
     if (email !== demoEmail) {
       try {
         const demoUser = await admin.auth().getUserByEmail(demoEmail);
@@ -192,9 +208,7 @@ app.post("/create-admin", async (req, res) => {
           await admin.auth().deleteUser(demoUser.uid);
           await db.collection("admins").doc(demoUser.uid).delete();
         }
-      } catch (e) {
-        // ignore missing demo account
-      }
+      } catch (e) {}
     }
 
     res.json({
@@ -204,7 +218,9 @@ app.post("/create-admin", async (req, res) => {
     });
   } catch (error) {
     console.error("❌ Create admin error:", error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({
+      error: error.message || "Internal server error",
+    });
   }
 });
 
