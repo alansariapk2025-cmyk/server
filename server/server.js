@@ -1,35 +1,56 @@
+// ✅ Load env variables (Render automatically inject karega)
 require("dotenv").config();
 
 const express = require("express");
 const admin = require("firebase-admin");
 const axios = require("axios");
 const cors = require("cors");
-const path = require("path");
 
 const app = express();
 
+// ✅ Middlewares
 app.use(cors());
 app.use(express.json());
 
-const serviceAccountPath =
-  process.env.SERVICE_ACCOUNT_PATH || "./serviceAccountKey.json";
+/*
+🔥 IMPORTANT:
+❌ serviceAccountKey.json use NAHI karna
+❌ require('./serviceAccountKey.json') NAHI karna
+❌ SERVICE_ACCOUNT_PATH NAHI use karna
 
-const serviceAccount = require(path.resolve(__dirname, serviceAccountPath));
+✅ Firebase JSON Render ENV se aayega
+*/
+const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
 
+// ✅ Firebase initialize
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount),
 });
 
 const db = admin.firestore();
 
+/*
+========================================
+✅ HEALTH CHECK ROUTE
+========================================
+*/
 app.get("/", (req, res) => {
   res.send("Server is running");
 });
 
+/*
+========================================
+🚀 BROADCAST NOTIFICATION ROUTE
+========================================
+✔ sirf pushEnabled users
+✔ invalid token auto remove
+✔ history save
+*/
 app.post("/send-broadcast", async (req, res) => {
   try {
     const { title, body, link } = req.body;
 
+    // ✅ Validation
     if (!title || !body) {
       return res.status(400).json({
         error: "Title and body required",
@@ -38,6 +59,7 @@ app.post("/send-broadcast", async (req, res) => {
 
     console.log("🚀 Broadcast started");
 
+    // ✅ Get users from Firestore
     const snapshot = await db
       .collection("users")
       .where("pushEnabled", "==", true)
@@ -47,6 +69,7 @@ app.post("/send-broadcast", async (req, res) => {
 
     snapshot.forEach((doc) => {
       const data = doc.data();
+
       if (data.expoPushToken) {
         users.push({
           id: doc.id,
@@ -55,6 +78,7 @@ app.post("/send-broadcast", async (req, res) => {
       }
     });
 
+    // ✅ No users case
     if (users.length === 0) {
       return res.json({
         success: true,
@@ -64,10 +88,10 @@ app.post("/send-broadcast", async (req, res) => {
     }
 
     let totalSent = 0;
-    const chunkSize = 100;
 
-    for (let i = 0; i < users.length; i += chunkSize) {
-      const chunk = users.slice(i, i + chunkSize);
+    // ✅ Send in chunks (Expo limit safe)
+    for (let i = 0; i < users.length; i += 100) {
+      const chunk = users.slice(i, i + 100);
 
       const messages = chunk.map((u) => ({
         to: u.token,
@@ -89,6 +113,7 @@ app.post("/send-broadcast", async (req, res) => {
 
       const results = response?.data?.data || [];
 
+      // ✅ Remove invalid tokens
       for (let j = 0; j < results.length; j++) {
         if (
           results[j]?.status === "error" &&
@@ -98,13 +123,14 @@ app.post("/send-broadcast", async (req, res) => {
             expoPushToken: admin.firestore.FieldValue.delete(),
           });
 
-          console.log(`🗑 Removed invalid token for user: ${chunk[j].id}`);
+          console.log(`🗑 Removed invalid token: ${chunk[j].id}`);
         }
       }
 
       totalSent += messages.length;
     }
 
+    // ✅ Save history
     await db.collection("notification_history").add({
       title,
       body,
@@ -121,12 +147,18 @@ app.post("/send-broadcast", async (req, res) => {
     });
   } catch (error) {
     console.error("❌ Broadcast error:", error);
+
     res.status(500).json({
       error: error.message || "Internal server error",
     });
   }
 });
 
+/*
+========================================
+👤 DEMO ADMIN CREATE
+========================================
+*/
 app.post("/init-demo-admin", async (req, res) => {
   try {
     const demoEmail = "demo.admin@ansari.com";
@@ -137,7 +169,7 @@ app.post("/init-demo-admin", async (req, res) => {
 
     try {
       userRecord = await admin.auth().getUserByEmail(demoEmail);
-    } catch (err) {
+    } catch {
       userRecord = null;
     }
 
@@ -168,19 +200,25 @@ app.post("/init-demo-admin", async (req, res) => {
     });
   } catch (error) {
     console.error("❌ Init demo admin error:", error);
+
     res.status(500).json({
-      error: error.message || "Internal server error",
+      error: error.message,
     });
   }
 });
 
+/*
+========================================
+👤 CREATE ADMIN
+========================================
+*/
 app.post("/create-admin", async (req, res) => {
   try {
     const { fullName, email, password } = req.body;
 
     if (!fullName || !email || !password || password.length < 6) {
       return res.status(400).json({
-        error: "fullName, email, and password (min 6 chars) are required",
+        error: "fullName, email, password required (min 6)",
       });
     }
 
@@ -195,37 +233,29 @@ app.post("/create-admin", async (req, res) => {
       fullName,
       email,
       role: "admin",
-      isDemo: false,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
-
-    const demoEmail = "demo.admin@ansari.com";
-
-    if (email !== demoEmail) {
-      try {
-        const demoUser = await admin.auth().getUserByEmail(demoEmail);
-        if (demoUser) {
-          await admin.auth().deleteUser(demoUser.uid);
-          await db.collection("admins").doc(demoUser.uid).delete();
-        }
-      } catch (e) {}
-    }
 
     res.json({
       uid: userRecord.uid,
       email: userRecord.email,
-      fullName: userRecord.displayName,
     });
   } catch (error) {
     console.error("❌ Create admin error:", error);
+
     res.status(500).json({
-      error: error.message || "Internal server error",
+      error: error.message,
     });
   }
 });
 
-const PORT = process.env.PORT || 5000;
+/*
+========================================
+🚀 START SERVER
+========================================
+*/
+const PORT = process.env.PORT || 10000;
 
 app.listen(PORT, () => {
-  console.log(`✅ Push server running on port ${PORT}`);
+  console.log(`✅ Server running on port ${PORT}`);
 });

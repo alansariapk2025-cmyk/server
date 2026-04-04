@@ -16,8 +16,7 @@ dist-ssr/
 .env
 .env.*
 
-# Secret files
-serviceAccountKey.json
+
 
 # Local files
 *.local
